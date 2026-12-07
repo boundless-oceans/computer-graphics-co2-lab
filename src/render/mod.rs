@@ -22,7 +22,7 @@ use std::mem::size_of;
 use std::time::Duration;
 
 use computer_graphics_co2_lab::experiment::{
-    EquipmentId, ExperimentConfig, ExperimentSnapshot, ExperimentStage,
+    EquipmentId, ExperimentConfig, ExperimentSnapshot, ExperimentStage, pour_timing,
 };
 use computer_graphics_co2_lab::particles::{
     DEFAULT_RATE_PER_SECOND, ParticleInput, ParticleSystem,
@@ -1065,7 +1065,11 @@ impl Renderer {
 
     fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
         let pouring = snapshot.stage == ExperimentStage::Pouring;
-        let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
+        let bottle_progress = if pouring {
+            pour_timing::bottle_travel(snapshot.pour_progress)
+        } else {
+            0.0
+        };
         let full_angle = scene::bottle_pour_angle(1.0);
         let (sin_angle, cos_angle) = full_angle.sin_cos();
         let bottle_up = Vec3::new(-sin_angle, cos_angle, 0.0);
@@ -1124,7 +1128,7 @@ impl Renderer {
             } else {
                 mouth
             };
-            let rate = if pouring {
+            let rate = if pouring && pour_timing::is_transferring(snapshot.pour_progress) {
                 DEFAULT_RATE_PER_SECOND
             } else {
                 0.0

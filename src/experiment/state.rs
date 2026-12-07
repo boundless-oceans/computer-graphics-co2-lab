@@ -124,8 +124,9 @@ impl Experiment {
             self.elapsed = self.elapsed.saturating_add(dt);
             let duration = self.config.pour_duration;
             self.snapshot.pour_progress = progress(self.elapsed, duration);
-            self.snapshot.flask_liquid_ml = self.config.flask_initial_liquid_ml
-                + self.config.pour_volume_ml * self.snapshot.pour_progress;
+            let transferred = super::pour_timing::transferred_fraction(self.snapshot.pour_progress);
+            self.snapshot.flask_liquid_ml =
+                self.config.flask_initial_liquid_ml + self.config.pour_volume_ml * transferred;
             self.snapshot.flask_liquid_y_mm = self
                 .config
                 .flask_liquid_y_mm(self.snapshot.flask_liquid_ml)

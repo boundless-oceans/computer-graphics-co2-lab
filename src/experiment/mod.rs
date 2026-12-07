@@ -1,4 +1,6 @@
 mod config;
+#[doc(hidden)]
+pub mod pour_timing;
 mod state;
 
 pub use config::ExperimentConfig;

@@ -6,7 +6,7 @@
 
 use computer_graphics_co2_lab::experiment::{
     CheckStatus, EquipmentId, ExperimentConfig, ExperimentIssue, ExperimentSnapshot,
-    ExperimentStage, ExperimentValidation,
+    ExperimentStage, ExperimentValidation, pour_timing,
 };
 
 pub(crate) fn initial(config: &ExperimentConfig) -> ExperimentSnapshot {
@@ -30,7 +30,8 @@ pub(crate) fn initial(config: &ExperimentConfig) -> ExperimentSnapshot {
 
 pub(crate) fn pouring(config: &ExperimentConfig, progress: f32) -> ExperimentSnapshot {
     let progress = progress.clamp(0.0, 1.0);
-    let volume = config.flask_initial_liquid_ml + config.pour_volume_ml * progress;
+    let transferred = pour_timing::transferred_fraction(progress);
+    let volume = config.flask_initial_liquid_ml + config.pour_volume_ml * transferred;
     let level = config
         .flask_liquid_y_mm(volume)
         .unwrap_or(config.flask_base_mm[1] + 4.0);

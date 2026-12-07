@@ -13,6 +13,27 @@ fn start(config: ExperimentConfig) -> Experiment {
 }
 
 #[test]
+fn liquid_only_rises_while_the_bottle_is_over_the_funnel() {
+    let config = ExperimentConfig::default();
+    let duration = config.pour_duration;
+    let mut experiment = start(config);
+
+    experiment.tick(duration.mul_f64(0.10));
+    assert_eq!(experiment.snapshot().flask_liquid_ml, 30.0);
+    assert_eq!(experiment.snapshot().flask_liquid_y_mm, 14.0);
+
+    experiment.tick(duration.mul_f64(0.40));
+    assert!((experiment.snapshot().flask_liquid_ml - 45.0).abs() < 0.001);
+
+    experiment.tick(duration.mul_f64(0.40));
+    let returning = experiment.snapshot();
+    assert_eq!(returning.stage, ExperimentStage::Pouring);
+    assert_eq!(returning.flask_liquid_ml, 60.0);
+    assert_eq!(returning.flask_liquid_y_mm, 25.0);
+    assert!(!returning.gas_active);
+}
+
+#[test]
 fn normal_route_and_terminal_state() {
     let mut e = start(ExperimentConfig::default());
     assert_eq!(e.snapshot().stage, ExperimentStage::Pouring);
