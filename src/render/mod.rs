@@ -40,7 +40,7 @@ const SCENE_FRAGMENT_SHADER: &str = include_str!("shaders/scene.frag");
 const PARTICLE_VERTEX_SHADER: &str = include_str!("shaders/particles.vert");
 const PARTICLE_FRAGMENT_SHADER: &str = include_str!("shaders/particles.frag");
 #[derive(Clone, Copy)]
-struct KeyLight {
+pub(crate) struct KeyLight {
     azimuth_deg: f32,
     intensity: f32,
 }
@@ -853,10 +853,18 @@ impl Renderer {
         window: (i32, i32),
         framebuffer: (i32, i32),
         cursor: (f64, f64),
+        light_open: bool,
     ) {
         unsafe {
-            self.sidebar
-                .draw(&self.gl, snapshot, window, framebuffer, cursor);
+            self.sidebar.draw(
+                &self.gl,
+                snapshot,
+                window,
+                framebuffer,
+                cursor,
+                self.light,
+                light_open,
+            );
         }
     }
 
@@ -872,6 +880,16 @@ impl Renderer {
                 width as f32 / height as f32,
                 self.window_size.1 as f32,
             );
+        }
+    }
+
+    pub fn set_light_slider(&mut self, control: sidebar::LightControl, fraction: f32) {
+        match control {
+            sidebar::LightControl::Direction => self.light.azimuth_deg = (fraction * 360.0).round(),
+            sidebar::LightControl::Brightness => {
+                self.light.intensity = (25.0 + fraction * 150.0).round() / 100.0
+            }
+            _ => {}
         }
     }
 

@@ -7,7 +7,7 @@ use computer_graphics_co2_lab::experiment::{
 };
 use glfw::{Action, Context as _, Key, MouseButton, OpenGlProfileHint, WindowHint};
 
-use render::sidebar::Layout;
+use render::sidebar::{Layout, LightControl};
 
 const WINDOW_WIDTH: u32 = 1280;
 const WINDOW_HEIGHT: u32 = 720;
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = experiment.snapshot();
     print_snapshot(&snapshot);
     println!(
-        "Controls: click bottle then flask, left-drag to pan, right-drag to orbit, scroll to zoom, left/right rotate light, up/down adjust brightness, L restore light, R reset, Esc quit."
+        "Controls: click bottle then flask, left-drag to pan, right-drag to orbit, scroll to zoom, open the top-left light panel or use left/right to rotate light, up/down adjust brightness, L restore light, R reset, Esc quit."
     );
 
     // SAFETY: `window.make_current()` established the context that the
@@ -77,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (layout.scene_width, window_size.1),
     );
 
+    let mut light_open = false;
     let mut active_button = None;
     let mut drag_distance = 0.0;
     let mut last_cursor = window.get_cursor_pos();
@@ -88,7 +89,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         glfw.poll_events();
         let current_framebuffer = window.get_framebuffer_size();
         let current_window = window.get_size();
-        let layout = Layout::new(current_window);
+        let mut layout = Layout::new(current_window);
+        layout.light_open = light_open;
         if current_framebuffer != framebuffer_size || current_window != window_size {
             framebuffer_size = current_framebuffer;
             window_size = current_window;
@@ -120,7 +122,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _,
                 ) if active_button.is_none() => {
                     let (x, y) = last_cursor;
+                    let light_hit = layout.light_hit(last_cursor);
+                    if button == MouseButton::Left
+                        && let Some(control) = light_hit
+                    {
+                        renderer.set_light_slider(control, layout.slider_fraction(x));
+                    }
                     if layout.in_scene(x, y, window_size.1)
+                        || (button == MouseButton::Left && light_hit.is_some())
                         || (button == MouseButton::Left && layout.reset_hit(x, y))
                     {
                         active_button = Some(button);
@@ -133,7 +142,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     if button == MouseButton::Left && drag_distance <= CLICK_DRAG_THRESHOLD {
                         let (x, y) = last_cursor;
-                        if layout.reset_hit(last_press.0, last_press.1) && layout.reset_hit(x, y) {
+                        if let Some(control) = layout.light_hit(last_press) {
+                            if layout.light_hit(last_cursor) == Some(control) {
+                                match control {
+                                    LightControl::Toggle => {
+                                        light_open = !light_open;
+                                        layout.light_open = light_open;
+                                    }
+                                    LightControl::Reset => renderer.reset_light(),
+                                    _ => {}
+                                }
+                            }
+                        } else if layout.reset_hit(last_press.0, last_press.1)
+                            && layout.reset_hit(x, y)
+                        {
                             reset_frame = true;
                         } else if layout.in_scene(last_press.0, last_press.1, window_size.1)
                             && layout.in_scene(x, y, window_size.1)
@@ -150,7 +172,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let delta_x = x - last_cursor.0;
                         let delta_y = y - last_cursor.1;
                         drag_distance += delta_x.abs() + delta_y.abs();
-                        if layout.in_scene(last_press.0, last_press.1, window_size.1)
+                        if let Some(control) = layout.light_hit(last_press) {
+                            renderer.set_light_slider(control, layout.slider_fraction(x));
+                        } else if layout.in_scene(last_press.0, last_press.1, window_size.1)
                             && layout.in_scene(last_cursor.0, last_cursor.1, window_size.1)
                             && layout.in_scene(x, y, window_size.1)
                         {
@@ -165,7 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 glfw::WindowEvent::Scroll(_, delta_y) => {
                     let (x, y) = last_cursor;
-                    if layout.in_scene(x, y, window_size.1) {
+                    if active_button.is_none() && layout.in_scene(x, y, window_size.1) {
                         renderer.zoom(delta_y as f32);
                     }
                 }
@@ -214,6 +238,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window_size,
             framebuffer_size,
             window.get_cursor_pos(),
+            light_open,
         );
         window.swap_buffers();
     }

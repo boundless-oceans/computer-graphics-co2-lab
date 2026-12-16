@@ -13,10 +13,25 @@ const MUTED: [f32; 4] = [0.55, 0.65, 0.74, 1.0];
 const ACCENT: [f32; 4] = [0.32, 0.85, 0.74, 1.0];
 const ERROR: [f32; 4] = [1.0, 0.57, 0.48, 1.0];
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LightControl {
+    Toggle,
+    Direction,
+    Brightness,
+    Reset,
+    Panel,
+}
+
+const TRACK_X: f32 = 36.0;
+const TRACK_WIDTH: f32 = 208.0;
+const DIRECTION_Y: f32 = 106.0;
+const BRIGHTNESS_Y: f32 = 158.0;
+
 #[derive(Clone, Copy)]
 pub struct Layout {
     pub scene_width: i32,
     scale: f32,
+    pub light_open: bool,
 }
 impl Layout {
     pub fn new(window: (i32, i32)) -> Self {
@@ -26,10 +41,42 @@ impl Layout {
         Self {
             scene_width: (window.0 - (340.0 * scale).round() as i32).max(1),
             scale,
+            light_open: false,
         }
     }
+    pub fn light_hit(self, cursor: (f64, f64)) -> Option<LightControl> {
+        let x = cursor.0 as f32 / self.scale;
+        let y = cursor.1 as f32 / self.scale;
+        let width = if self.light_open { 244.0 } else { 126.0 };
+        if !(18.0..=18.0 + width).contains(&x) || y < 18.0 {
+            return None;
+        }
+        if y <= 56.0 {
+            return Some(LightControl::Toggle);
+        }
+        if !self.light_open || y > 212.0 {
+            return None;
+        }
+        Some(if (y - DIRECTION_Y).abs() <= 12.0 {
+            LightControl::Direction
+        } else if (y - BRIGHTNESS_Y).abs() <= 12.0 {
+            LightControl::Brightness
+        } else if y >= 176.0 && x >= 162.0 {
+            LightControl::Reset
+        } else {
+            LightControl::Panel
+        })
+    }
+    pub fn slider_fraction(self, x: f64) -> f32 {
+        ((x as f32 / self.scale - TRACK_X) / TRACK_WIDTH).clamp(0.0, 1.0)
+    }
+
     pub fn in_scene(self, x: f64, y: f64, height: i32) -> bool {
-        x >= 0.0 && x < self.scene_width as f64 && y >= 0.0 && y < height as f64
+        x >= 0.0
+            && x < self.scene_width as f64
+            && y >= 0.0
+            && y < height as f64
+            && self.light_hit((x, y)).is_none()
     }
     pub fn reset_hit(self, x: f64, y: f64) -> bool {
         let x = (x as f32 - self.scene_width as f32) / self.scale;
@@ -101,10 +148,13 @@ in vec2 v; in vec4 color; uniform sampler2D atlas; out vec4 frag; void main(){fr
         window: (i32, i32),
         framebuffer: (i32, i32),
         cursor: (f64, f64),
+        light: super::KeyLight,
+        light_open: bool,
     ) {
         let layout = Layout::new(window);
         let mut canvas = Canvas {
             vertices: Vec::new(),
+            origin_x: layout.scene_width as f32,
             layout,
             window,
         };
@@ -211,6 +261,8 @@ in vec2 v; in vec4 color; uniform sampler2D atlas; out vec4 frag; void main(){fr
             },
         );
         canvas.text(115.0, 649.0, "重新开始", 20.0, WHITE);
+        canvas.layout.light_open = light_open;
+        canvas.light_panel(light, cursor);
         unsafe {
             gl.viewport(0, 0, framebuffer.0, framebuffer.1);
             gl.disable(glow::DEPTH_TEST);
@@ -245,14 +297,87 @@ in vec2 v; in vec4 color; uniform sampler2D atlas; out vec4 frag; void main(){fr
 }
 struct Canvas {
     vertices: Vec<f32>,
+    origin_x: f32,
     layout: Layout,
     window: (i32, i32),
 }
 impl Canvas {
+    fn light_panel(&mut self, light: super::KeyLight, cursor: (f64, f64)) {
+        let hover = self.layout.light_hit(cursor);
+        let open = self.layout.light_open;
+        // The overlay uses the window's left edge as its origin.
+        self.origin_x = 0.0;
+        let width = if open { 244.0 } else { 126.0 };
+        self.rect(
+            18.0,
+            18.0,
+            width,
+            if open { 194.0 } else { 38.0 },
+            [0.075, 0.10, 0.14, 0.96],
+        );
+        if hover == Some(LightControl::Toggle) {
+            self.rect(18.0, 18.0, width, 38.0, [0.11, 0.22, 0.25, 1.0]);
+        }
+        self.rect(18.0, 18.0, 3.0, 38.0, ACCENT);
+        self.text(34.0, 27.0, "光照设置", 17.0, WHITE);
+        self.rect(width - 10.0, 36.0, 12.0, 2.0, ACCENT);
+        if !open {
+            self.rect(width - 5.0, 31.0, 2.0, 12.0, ACCENT);
+            return;
+        }
+        let angle = if light.azimuth_deg < 0.0 {
+            light.azimuth_deg + 360.0
+        } else {
+            light.azimuth_deg
+        };
+        for (control, y, label, value, t) in [
+            (
+                LightControl::Direction,
+                DIRECTION_Y,
+                "主光方位",
+                format!("{angle:.0}°"),
+                angle / 360.0,
+            ),
+            (
+                LightControl::Brightness,
+                BRIGHTNESS_Y,
+                "光照强度",
+                format!("{:.0}%", light.intensity * 100.0),
+                (light.intensity - 0.25) / 1.5,
+            ),
+        ] {
+            self.text(TRACK_X, y - 33.0, label, 15.0, MUTED);
+            self.text(201.0, y - 33.0, &value, 15.0, ACCENT);
+            self.rect(TRACK_X, y - 2.0, TRACK_WIDTH, 4.0, [0.21, 0.30, 0.36, 1.0]);
+            self.rect(TRACK_X, y - 2.0, TRACK_WIDTH * t, 4.0, ACCENT);
+            self.rect(
+                TRACK_X + TRACK_WIDTH * t - 4.0,
+                y - 7.0,
+                8.0,
+                14.0,
+                if hover == Some(control) {
+                    ACCENT
+                } else {
+                    WHITE
+                },
+            );
+        }
+        self.text(36.0, 184.0, "方向键微调", 14.0, MUTED);
+        self.text(
+            172.0,
+            184.0,
+            "恢复默认 L",
+            14.0,
+            if hover == Some(LightControl::Reset) {
+                WHITE
+            } else {
+                ACCENT
+            },
+        );
+    }
+
     fn quad(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], c: [f32; 4]) {
-        let x0 = (self.layout.scene_width as f32 + x * self.layout.scale) / self.window.0 as f32
-            * 2.0
-            - 1.0;
+        let x0 = (self.origin_x + x * self.layout.scale) / self.window.0 as f32 * 2.0 - 1.0;
         let y0 = 1.0 - y * self.layout.scale / self.window.1 as f32 * 2.0;
         let x1 = x0 + w * self.layout.scale / self.window.0 as f32 * 2.0;
         let y1 = y0 - h * self.layout.scale / self.window.1 as f32 * 2.0;
@@ -331,6 +456,32 @@ mod tests {
                 l.scene_framebuffer((window.0 * 2, window.1 * 2), window),
                 (l.scene_width * 2, window.1 * 2)
             );
+        }
+    }
+    #[test]
+    fn light_overlay_captures_only_visible_controls() {
+        for size in [(1280, 720), (1920, 1080), (800, 540)] {
+            let mut l = Layout::new(size);
+            let s = l.scale as f64;
+            assert_eq!(
+                l.light_hit((45.0 * s, 36.0 * s)),
+                Some(LightControl::Toggle)
+            );
+            assert!(l.in_scene(100.0 * s, 106.0 * s, size.1));
+            l.light_open = true;
+            for (y, control) in [
+                (106, LightControl::Direction),
+                (158, LightControl::Brightness),
+                (190, LightControl::Reset),
+                (70, LightControl::Panel),
+            ] {
+                let p = (190.0 * s, y as f64 * s);
+                assert_eq!(l.light_hit(p), Some(control));
+                assert!(!l.in_scene(p.0, p.1, size.1));
+            }
+            assert_eq!(l.slider_fraction(-10.0), 0.0);
+            assert_eq!(l.slider_fraction(140.0 * s), 0.5);
+            assert_eq!(l.slider_fraction(500.0 * s), 1.0);
         }
     }
     #[test]
