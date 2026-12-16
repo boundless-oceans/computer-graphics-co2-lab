@@ -683,6 +683,8 @@ fn add_torus_arc(
     }
 }
 
+const SPOUT_ANGLE_DEG: f32 = 40.0;
+
 fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let base = to_vec3(config.beaker_base_mm);
     let profile = thick_glass_profile(&beaker_profile(config), GLASS_THICKNESS);
@@ -692,11 +694,19 @@ fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         base.x,
         base.z,
         &profile,
-        GLASS_BODY_SEGMENTS,
+        GLASS_BODY_SEGMENTS * 2,
         false,
         false,
     );
-    add_beaker_spout(&mut glass, config);
+    shape_beaker_spout(&mut glass, config);
+    // Turn the pouring lip toward the back right to keep the default framing.
+    let (sin, cos) = SPOUT_ANGLE_DEG.to_radians().sin_cos();
+    for v in glass.vertices.chunks_exact_mut(6) {
+        let (x, z) = (v[0] - base.x, v[2] - base.z);
+        v[0] = base.x + cos * x + sin * z;
+        v[2] = base.z - sin * x + cos * z;
+        (v[3], v[5]) = (cos * v[3] + sin * v[5], -sin * v[3] + cos * v[5]);
+    }
     objects.push(SceneObjectData {
         id: Some(EquipmentId::LimewaterBeaker),
         color: BEAKER_GLASS_COLOR,
@@ -707,29 +717,29 @@ fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     });
 }
 
-fn add_beaker_spout(mesh: &mut MeshData, config: &ExperimentConfig) {
+// Pull both walls and the rim into one pouring lip on the +X side.
+// The displacement and its slope vanish at the edges of the spout.
+fn shape_beaker_spout(mesh: &mut MeshData, config: &ExperimentConfig) {
     let [x, base_y, z] = config.beaker_base_mm;
-    let radius = config.beaker_diameter_mm * 0.5 * 1.05;
-    let top = base_y + config.beaker_height_mm;
-    let start = -0.30_f32;
-    let end = 0.30_f32;
-    let segments = 10_u32;
-    let outer_radius = radius + 6.0;
-    let end_cos = end.cos();
-    for index in 0..segments {
-        let t0 = start + (end - start) * index as f32 / segments as f32;
-        let t1 = start + (end - start) * (index + 1) as f32 / segments as f32;
-        let (sin0, cos0) = t0.sin_cos();
-        let (sin1, cos1) = t1.sin_cos();
-        let inner0 = Vec3::new(x + radius * sin0, top + 0.1, z + radius * cos0);
-        let inner1 = Vec3::new(x + radius * sin1, top + 0.1, z + radius * cos1);
-        let dip0 = -1.0 - 2.0 * ((cos0 - end_cos) / (1.0 - end_cos)).clamp(0.0, 1.0);
-        let dip1 = -1.0 - 2.0 * ((cos1 - end_cos) / (1.0 - end_cos)).clamp(0.0, 1.0);
-        let outer0 = Vec3::new(x + outer_radius * sin0, top + dip0, z + outer_radius * cos0);
-        let outer1 = Vec3::new(x + outer_radius * sin1, top + dip1, z + outer_radius * cos1);
-        let normal = cross(outer0 - inner0, outer1 - inner0).normalize();
-        mesh.push_triangle(inner0, normal, outer0, normal, outer1, normal);
-        mesh.push_triangle(inner0, normal, outer1, normal, inner1, normal);
+    let radius = config.beaker_diameter_mm * 0.5;
+    let width = radius * 0.38;
+    let depth = radius * 0.21;
+    let height = config.beaker_height_mm * 0.24;
+    let start = base_y + config.beaker_height_mm - height;
+    for v in mesh.vertices.chunks_exact_mut(6) {
+        let u = (v[2] - z) / width;
+        if v[0] <= x || u.abs() >= 1.0 || v[1] <= start {
+            continue;
+        }
+        let t = ((v[1] - start) / height).min(1.0);
+        let edge = 1.0 - u * u;
+        v[0] += depth * t * t * edge * edge;
+
+        // Inverse transpose of x' = x + displacement(y,z).
+        let dy = 2.0 * depth * t * edge * edge / height;
+        let dz = -4.0 * depth * t * t * u * edge / width;
+        let normal = Vec3::new(v[3], v[4] - dy * v[3], v[5] - dz * v[3]).normalize();
+        v[3..].copy_from_slice(&normal.to_array());
     }
 }
 
@@ -808,9 +818,12 @@ fn beaker_profile(config: &ExperimentConfig) -> Vec<(f32, f32)> {
         (radius - bevel, base_y),
         (radius, base_y + bevel),
         (radius, base_y + height * 0.78),
-        (radius * 1.02, base_y + height * 0.92),
-        (radius * 1.05, base_y + height - bevel),
-        (radius * 1.05 - bevel * 0.65, base_y + height),
+        (radius, base_y + height * 0.86),
+        (radius * 1.005, base_y + height * 0.92),
+        (radius * 1.02, base_y + height * 0.96),
+        (radius * 1.045, base_y + height - bevel),
+        (radius * 1.045, base_y + height - bevel * 0.45),
+        (radius * 1.035, base_y + height),
     ]
 }
 
@@ -897,7 +910,8 @@ fn add_lathe(
 
         for index in 0..segments {
             let angle_0 = TAU * index as f32 / segments as f32;
-            let angle_1 = TAU * (index + 1) as f32 / segments as f32;
+            // Reuse angle zero at the seam so deformation preserves identical vertices.
+            let angle_1 = TAU * ((index + 1) % segments) as f32 / segments as f32;
             let (sin_0, cos_0) = angle_0.sin_cos();
             let (sin_1, cos_1) = angle_1.sin_cos();
             let normal_0 = Vec3::new(
@@ -1201,6 +1215,30 @@ fn to_vec3(point: [f32; 3]) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beaker_spout_extends_both_rim_edges_without_a_crossbar() {
+        let config = ExperimentConfig::default();
+        let mut objects = Vec::new();
+        add_beaker(&mut objects, &config);
+        let [x, y, z] = config.beaker_base_mm;
+        let top = y + config.beaker_height_mm;
+        let mut edges = Vec::new();
+        for v in objects[0].mesh.vertices.chunks_exact(6) {
+            let n = Vec3::new(v[3], v[4], v[5]);
+            assert!((n.length() - 1.0).abs() < 0.001);
+            assert!(v[1] <= top);
+            let (sin, cos) = SPOUT_ANGLE_DEG.to_radians().sin_cos();
+            if v[1] == top && ((v[0] - x) * sin + (v[2] - z) * cos).abs() < 0.001 && v[0] > x {
+                edges.push((v[0] - x).hypot(v[2] - z));
+            }
+        }
+        edges.sort_by(f32::total_cmp);
+        edges.dedup();
+        assert_eq!(edges.len(), 2);
+        assert!(edges[0] > config.beaker_diameter_mm * 0.5);
+        assert!((edges[1] - edges[0] - GLASS_THICKNESS).abs() < 0.001);
+    }
 
     fn max_y(mesh: &MeshData) -> f32 {
         mesh.vertices
