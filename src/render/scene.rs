@@ -11,7 +11,7 @@ use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig};
 use super::math::Vec3;
 use super::picking::{Collider, SceneCollider};
 
-const GROUND_COLOR: [f32; 4] = [0.30, 0.33, 0.37, 1.0];
+const GROUND_COLOR: [f32; 4] = [0.22, 0.30, 0.34, 1.0];
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
 const BOTTLE_CAP_COLOR: [f32; 4] = [0.45, 0.35, 0.24, 1.0];
 const FLASK_GLASS_COLOR: [f32; 4] = [0.56, 0.65, 0.70, 0.012];
@@ -40,6 +40,7 @@ pub(crate) enum Layer {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ObjectTransform {
+    Bench,
     Static,
     Bottle,
     BottleCap,
@@ -121,7 +122,7 @@ pub(crate) fn build_scene(config: &ExperimentConfig) -> Vec<SceneObjectData> {
         mesh: ground,
         layer: Layer::Opaque,
         center: Vec3::new(0.0, -1.0, 0.0),
-        transform: ObjectTransform::Static,
+        transform: ObjectTransform::Bench,
     });
 
     let bottle_base = to_vec3(config.reagent_bottle_base_mm);
@@ -737,7 +738,7 @@ fn add_shadow(objects: &mut Vec<SceneObjectData>, center: Vec3, radius: f32) {
     add_disc(
         &mut mesh,
         Vec3::new(center.x, -0.2, center.z),
-        radius,
+        radius * 2.4,
         CYLINDER_SEGMENTS,
     );
     objects.push(SceneObjectData {

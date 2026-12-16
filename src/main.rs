@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = experiment.snapshot();
     print_snapshot(&snapshot);
     println!(
-        "Controls: click bottle then flask, left-drag to pan, right-drag to orbit, scroll to zoom, R reset, Esc quit."
+        "Controls: click bottle then flask, left-drag to pan, right-drag to orbit, scroll to zoom, left/right rotate light, up/down adjust brightness, L restore light, R reset, Esc quit."
     );
 
     // SAFETY: `window.make_current()` established the context that the
@@ -106,6 +106,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glfw::WindowEvent::Key(Key::R, _, Action::Press, _) => {
                     reset_frame = true;
                 }
+                glfw::WindowEvent::Key(key, _, Action::Press | Action::Repeat, _) => match key {
+                    Key::Left => renderer.adjust_light(-5.0, 0.0),
+                    Key::Right => renderer.adjust_light(5.0, 0.0),
+                    Key::Up => renderer.adjust_light(0.0, 0.05),
+                    Key::Down => renderer.adjust_light(0.0, -0.05),
+                    Key::L => renderer.reset_light(),
+                    _ => {}
+                },
                 glfw::WindowEvent::MouseButton(
                     button @ (MouseButton::Left | MouseButton::Right),
                     Action::Press,

@@ -39,6 +39,39 @@ const SCENE_VERTEX_SHADER: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT_SHADER: &str = include_str!("shaders/scene.frag");
 const PARTICLE_VERTEX_SHADER: &str = include_str!("shaders/particles.vert");
 const PARTICLE_FRAGMENT_SHADER: &str = include_str!("shaders/particles.frag");
+#[derive(Clone, Copy)]
+struct KeyLight {
+    azimuth_deg: f32,
+    intensity: f32,
+}
+
+impl Default for KeyLight {
+    fn default() -> Self {
+        Self {
+            azimuth_deg: -42.0,
+            intensity: 1.0,
+        }
+    }
+}
+
+impl KeyLight {
+    fn adjust(&mut self, degrees: f32, brightness: f32) {
+        self.azimuth_deg = (self.azimuth_deg + degrees).rem_euclid(360.0);
+        self.intensity = (self.intensity + brightness).clamp(0.25, 1.75);
+    }
+}
+
+#[test]
+fn light_adjustment_wraps_and_limits_brightness() {
+    let mut light = KeyLight::default();
+    light.adjust(-360.0, -10.0);
+    assert_eq!(light.azimuth_deg, 318.0);
+    assert_eq!(light.intensity, 0.25);
+    light.adjust(90.0, 10.0);
+    assert_eq!(light.azimuth_deg, 48.0);
+    assert_eq!(light.intensity, 1.75);
+}
+
 const BACKGROUND_VERTEX_SHADER: &str = include_str!("shaders/background.vert");
 const BACKGROUND_FRAGMENT_SHADER: &str = include_str!("shaders/background.frag");
 const LABEL_VERTEX_SHADER: &str = include_str!("shaders/label.vert");
@@ -358,6 +391,7 @@ struct Uniforms {
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
     shadow_center: Option<glow::UniformLocation>,
+    bench: Option<glow::UniformLocation>,
     shadow_radius: Option<glow::UniformLocation>,
     fresnel: Option<glow::UniformLocation>,
     reflectivity: Option<glow::UniformLocation>,
@@ -382,7 +416,9 @@ pub struct Renderer {
     particle_gpu: ParticleGpu,
     particles: ParticleSystem,
     background_program: glow::Program,
-    background_aspect: Option<glow::UniformLocation>,
+    background_view_proj: Option<glow::UniformLocation>,
+    light_uniform: Option<glow::UniformLocation>,
+    light: KeyLight,
     background_vao: glow::VertexArray,
     label_program: glow::Program,
     label_view_proj: Option<glow::UniformLocation>,
@@ -456,6 +492,7 @@ impl Renderer {
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
             shadow_center: unsafe { gl.get_uniform_location(program, "u_shadow_center") },
+            bench: unsafe { gl.get_uniform_location(program, "u_bench") },
             shadow_radius: unsafe { gl.get_uniform_location(program, "u_shadow_radius") },
             fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
             reflectivity: unsafe { gl.get_uniform_location(program, "u_reflectivity") },
@@ -505,7 +542,9 @@ impl Renderer {
                 return Err(error);
             }
         };
-        let background_aspect = unsafe { gl.get_uniform_location(background_program, "u_aspect") };
+        let background_view_proj =
+            unsafe { gl.get_uniform_location(background_program, "u_view_proj") };
+        let light_uniform = unsafe { gl.get_uniform_location(program, "u_light") };
         let background_vao = match unsafe { gl.create_vertex_array() } {
             Ok(vao) => vao,
             Err(error) => {
@@ -729,7 +768,9 @@ impl Renderer {
             particle_gpu,
             particles: ParticleSystem::new(),
             background_program,
-            background_aspect,
+            background_view_proj,
+            light_uniform,
+            light: KeyLight::default(),
             background_vao,
             label_program,
             label_view_proj,
@@ -834,6 +875,14 @@ impl Renderer {
         }
     }
 
+    pub fn adjust_light(&mut self, degrees: f32, brightness: f32) {
+        self.light.adjust(degrees, brightness);
+    }
+
+    pub fn reset_light(&mut self) {
+        self.light = KeyLight::default();
+    }
+
     pub fn zoom(&mut self, scroll_delta: f32) {
         self.camera.zoom(scroll_delta);
     }
@@ -897,16 +946,22 @@ impl Renderer {
             self.gl.depth_mask(false);
             self.gl.disable(glow::BLEND);
             self.gl.use_program(Some(self.background_program));
-            self.gl
-                .uniform_1_f32(self.background_aspect.as_ref(), aspect);
+            let view_proj = self.camera.view_proj(aspect).to_array();
+            self.gl.uniform_matrix_4_f32_slice(
+                self.background_view_proj.as_ref(),
+                false,
+                &view_proj,
+            );
             self.gl.bind_vertex_array(Some(self.background_vao));
             self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
             self.gl.bind_vertex_array(None);
             self.gl.depth_mask(true);
             self.gl.enable(glow::DEPTH_TEST);
 
-            let view_proj = self.camera.view_proj(aspect).to_array();
             self.gl.use_program(Some(self.program));
+            let (x, z) = self.light.azimuth_deg.to_radians().sin_cos();
+            self.gl
+                .uniform_4_f32(self.light_uniform.as_ref(), x, 1.1, z, self.light.intensity);
             self.gl
                 .uniform_matrix_4_f32_slice(self.uniforms.view_proj.as_ref(), false, &view_proj);
             let eye = self.camera.eye();
@@ -932,7 +987,7 @@ impl Renderer {
                 .multiply(Mat4::translation(-self.flask_base))
                 .to_array();
             let model_for = |transform| match transform {
-                ObjectTransform::Static => identity,
+                ObjectTransform::Bench | ObjectTransform::Static => identity,
                 ObjectTransform::Bottle => bottle_model,
                 ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
@@ -1227,6 +1282,10 @@ impl Renderer {
                 .uniform_1_f32(self.uniforms.specular.as_ref(), material.specular);
             self.gl
                 .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
+            self.gl.uniform_1_i32(
+                self.uniforms.bench.as_ref(),
+                matches!(object.transform, ObjectTransform::Bench) as i32,
+            );
             let (shadow_center, shadow_radius) = match object.transform {
                 ObjectTransform::Shadow(radius) => ([object.center.x, object.center.z], radius),
                 _ => ([0.0, 0.0], 0.0),
