@@ -78,6 +78,11 @@ impl Camera {
         (self.fov_y_rad * 0.5).tan() * (MIN_FRAMING_ASPECT / aspect).max(1.0)
     }
 
+    pub fn pan_horizontal(&mut self, delta_x: f32, aspect: f32, viewport_height: f32) {
+        let units_per_pixel = 2.0 * self.distance * self.tan_half_fov(aspect) / viewport_height;
+        self.target = self.target - self.right() * (delta_x * units_per_pixel);
+    }
+
     pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
         self.yaw -= delta_x * ORBIT_SENSITIVITY;
         let min_pitch = self.min_pitch();
@@ -184,6 +189,33 @@ mod tests {
 
     fn default_camera() -> Camera {
         Camera::from_config(&ExperimentConfig::default())
+    }
+
+    #[test]
+    fn horizontal_pan_moves_projection_and_keeps_picking_aligned() {
+        let mut camera = default_camera();
+        let framebuffer = (1440, 1440);
+        let window = (720, 720);
+        let point = camera.target;
+        let yaw = camera.yaw;
+        let pitch = camera.pitch;
+        camera.pan_horizontal(60.0, 1.0, 720.0);
+        let (x, y) = camera
+            .project_to_window(point, framebuffer, window)
+            .unwrap();
+        assert!((x - 420.0).abs() < 0.01 && (y - 360.0).abs() < 0.01);
+        assert_eq!(
+            (camera.yaw, camera.pitch, camera.target.y),
+            (yaw, pitch, point.y)
+        );
+        let ray = camera
+            .ray_from_window_pixel(framebuffer, window, x.into(), y.into())
+            .unwrap();
+        assert!(ray.direction.dot((point - ray.origin).normalize()) > 0.9999);
+
+        let target = camera.target;
+        camera.orbit(40.0, 10.0);
+        assert!((camera.target - target).length() < 0.001);
     }
 
     #[test]

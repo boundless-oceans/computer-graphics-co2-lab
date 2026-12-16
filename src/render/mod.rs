@@ -823,6 +823,17 @@ impl Renderer {
         self.camera.orbit(delta_x, delta_y);
     }
 
+    pub fn pan_horizontal(&mut self, delta_x: f32) {
+        let (width, height) = self.framebuffer_size;
+        if width > 0 && height > 0 && self.window_size.1 > 0 {
+            self.camera.pan_horizontal(
+                delta_x,
+                width as f32 / height as f32,
+                self.window_size.1 as f32,
+            );
+        }
+    }
+
     pub fn zoom(&mut self, scroll_delta: f32) {
         self.camera.zoom(scroll_delta);
     }

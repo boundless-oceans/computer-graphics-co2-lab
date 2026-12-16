@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = experiment.snapshot();
     print_snapshot(&snapshot);
     println!(
-        "Controls: click bottle then flask, drag to orbit, scroll to zoom, R reset, Esc quit."
+        "Controls: click bottle then flask, left-drag to pan, right-drag to orbit, scroll to zoom, R reset, Esc quit."
     );
 
     // SAFETY: `window.make_current()` established the context that the
@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (layout.scene_width, window_size.1),
     );
 
-    let mut left_button_down = false;
+    let mut active_button = None;
     let mut drag_distance = 0.0;
     let mut last_cursor = window.get_cursor_pos();
     let mut last_press = last_cursor;
@@ -96,7 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 layout.scene_framebuffer(framebuffer_size, window_size),
                 (layout.scene_width, window_size.1),
             );
-            left_button_down = false;
+            active_button = None;
         }
         let mut reset_frame = false;
         for (_, event) in glfw::flush_messages(&events) {
@@ -106,17 +106,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glfw::WindowEvent::Key(Key::R, _, Action::Press, _) => {
                     reset_frame = true;
                 }
-                glfw::WindowEvent::MouseButton(MouseButton::Left, Action::Press, _) => {
-                    let cursor = window.get_cursor_pos();
-                    left_button_down = layout.in_scene(cursor.0, cursor.1, window_size.1)
-                        || layout.reset_hit(cursor.0, cursor.1);
-                    drag_distance = 0.0;
-                    last_cursor = window.get_cursor_pos();
-                    last_press = last_cursor;
+                glfw::WindowEvent::MouseButton(
+                    button @ (MouseButton::Left | MouseButton::Right),
+                    Action::Press,
+                    _,
+                ) if active_button.is_none() => {
+                    let (x, y) = last_cursor;
+                    if layout.in_scene(x, y, window_size.1)
+                        || (button == MouseButton::Left && layout.reset_hit(x, y))
+                    {
+                        active_button = Some(button);
+                        drag_distance = 0.0;
+                        last_press = last_cursor;
+                    }
                 }
-                glfw::WindowEvent::MouseButton(MouseButton::Left, Action::Release, _) => {
-                    if left_button_down && drag_distance <= CLICK_DRAG_THRESHOLD {
-                        let (x, y) = window.get_cursor_pos();
+                glfw::WindowEvent::MouseButton(button, Action::Release, _)
+                    if active_button == Some(button) =>
+                {
+                    if button == MouseButton::Left && drag_distance <= CLICK_DRAG_THRESHOLD {
+                        let (x, y) = last_cursor;
                         if layout.reset_hit(last_press.0, last_press.1) && layout.reset_hit(x, y) {
                             reset_frame = true;
                         } else if layout.in_scene(last_press.0, last_press.1, window_size.1)
@@ -127,28 +135,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
-                    left_button_down = false;
+                    active_button = None;
                 }
                 glfw::WindowEvent::CursorPos(x, y) => {
-                    if left_button_down {
+                    if let Some(button) = active_button {
                         let delta_x = x - last_cursor.0;
                         let delta_y = y - last_cursor.1;
+                        drag_distance += delta_x.abs() + delta_y.abs();
                         if layout.in_scene(last_press.0, last_press.1, window_size.1)
+                            && layout.in_scene(last_cursor.0, last_cursor.1, window_size.1)
                             && layout.in_scene(x, y, window_size.1)
                         {
-                            renderer.orbit(delta_x as f32, delta_y as f32);
+                            if button == MouseButton::Right {
+                                renderer.orbit(delta_x as f32, delta_y as f32);
+                            } else if drag_distance > CLICK_DRAG_THRESHOLD {
+                                renderer.pan_horizontal(delta_x as f32);
+                            }
                         }
-                        drag_distance += delta_x.abs() + delta_y.abs();
                     }
                     last_cursor = (x, y);
                 }
                 glfw::WindowEvent::Scroll(_, delta_y) => {
-                    let (x, y) = window.get_cursor_pos();
+                    let (x, y) = last_cursor;
                     if layout.in_scene(x, y, window_size.1) {
                         renderer.zoom(delta_y as f32);
                     }
                 }
-                glfw::WindowEvent::Focus(false) => left_button_down = false,
+                glfw::WindowEvent::Focus(false) => active_button = None,
                 _ => {}
             }
         }

@@ -197,7 +197,7 @@ in vec2 v; in vec4 color; uniform sampler2D atlas; out vec4 frag; void main(){fr
             15.0,
             if s.issue.is_some() { ERROR } else { WHITE },
         );
-        canvas.text(24.0, 579.0, "左键拖动旋转 · 滚轮缩放", 14.0, MUTED);
+        canvas.text(24.0, 579.0, "左键平移 · 右键旋转 · 滚轮缩放", 14.0, MUTED);
         canvas.text(24.0, 603.0, "按 R 重置 · Esc 退出", 14.0, MUTED);
         canvas.rect(
             24.0,
