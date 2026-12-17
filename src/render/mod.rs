@@ -723,8 +723,14 @@ impl Renderer {
             gl.enable(glow::PROGRAM_POINT_SIZE);
             gl.use_program(Some(program));
             gl.uniform_1_i32(uniforms.scene_color.as_ref(), 0);
-            let [x, _, z] = config.beaker_base_mm;
-            gl.uniform_2_f32(uniforms.beaker_center.as_ref(), x, z);
+            let [x, y, z] = config.beaker_base_mm;
+            gl.uniform_4_f32(
+                uniforms.beaker_center.as_ref(),
+                x,
+                y,
+                z,
+                config.beaker_height_mm,
+            );
             gl.use_program(None);
         }
         let scene_color_texture = unsafe { gl.create_texture() }
@@ -1005,7 +1011,9 @@ impl Renderer {
                 .multiply(Mat4::translation(-self.flask_base))
                 .to_array();
             let model_for = |transform| match transform {
-                ObjectTransform::Bench | ObjectTransform::Static => identity,
+                ObjectTransform::Bench | ObjectTransform::Cabinet | ObjectTransform::Static => {
+                    identity
+                }
                 ObjectTransform::Bottle => bottle_model,
                 ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
@@ -1302,7 +1310,11 @@ impl Renderer {
                 .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
             self.gl.uniform_1_i32(
                 self.uniforms.bench.as_ref(),
-                matches!(object.transform, ObjectTransform::Bench) as i32,
+                match object.transform {
+                    ObjectTransform::Bench => 1,
+                    ObjectTransform::Cabinet => 2,
+                    _ => 0,
+                },
             );
             let (shadow_center, shadow_radius) = match object.transform {
                 ObjectTransform::Shadow(radius) => ([object.center.x, object.center.z], radius),

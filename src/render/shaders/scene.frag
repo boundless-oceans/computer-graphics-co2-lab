@@ -5,7 +5,7 @@ in vec3 v_world_position;
 
 uniform vec4 u_color;
 uniform vec4 u_light; // xyz points toward the key, w scales its intensity
-uniform bool u_bench;
+uniform int u_bench; // 1 worktop, 2 enamel panels
 uniform float u_selected;
 uniform float u_unlit;
 uniform vec2 u_shadow_center;
@@ -17,7 +17,7 @@ uniform float u_alpha_edge;
 uniform vec3 u_camera_position;
 uniform bool u_beaker_glass;
 uniform bool u_flask_glass;
-uniform vec2 u_beaker_center;
+uniform vec4 u_beaker_center; // base xyz and height
 uniform vec3 u_camera_right;
 uniform vec3 u_camera_up;
 uniform sampler2D u_scene_color;
@@ -39,8 +39,19 @@ vec4 shade_beaker(vec3 normal, vec3 view_direction) {
     vec3 reflection_color = mix(vec3(0.66, 0.74, 0.78), vec3(0.95, 0.97, 0.98), min(1.0, max(strip, lip)));
     reflection_color = mix(reflection_color, vec3(1.0, 0.82, 0.25), 0.45 * u_selected * grazing);
 
-    vec2 radial = v_world_position.xz - u_beaker_center;
+    vec2 radial = v_world_position.xz - u_beaker_center.xz;
     float outer_wall = smoothstep(0.35, 0.85, dot(normal.xz, normalize(radial + vec2(0.0001))));
+    // Unnumbered reference ticks on the front outside surface only.
+    float level = (v_world_position.y - u_beaker_center.y) / u_beaker_center.w * 14.0;
+    float tick = floor(level + 0.5);
+    float width = max(fwidth(level),0.005);
+    float ink = 1.0 - smoothstep(0.04,0.04 + width,abs(level - tick));
+    float along = dot(normalize(radial + vec2(0.0001)),vec2(0.866,0.5));
+    float span = mod(tick,2.0) == 0.0 ? 0.32 : 0.17;
+    if (outer_wall > 0.9 && incidence > 0.0 && radial.y > 0.0 && tick >= 2.0 && tick <= 11.0
+        && along > 0.0 && along < span && ink > 0.0) {
+        return vec4(vec3(0.96,0.99,1.0), 0.76 * ink);
+    }
     float transmission = outer_wall * smoothstep(0.08, 0.42, incidence);
     if (transmission > 0.0) {
         vec2 size = vec2(textureSize(u_scene_color, 0));
@@ -88,7 +99,10 @@ void main() {
     vec3 color;
     float alpha = u_color.a;
 
-    if (u_bench) {
+    if (u_bench == 1 && normal.y < 0.5) {
+        float bevel = smoothstep(-4.0,-1.0,v_world_position.y);
+        color = u_color.rgb * (0.49 + 0.24 * max(dot(normal,u_light.xyz),0.0) * u_light.w) + 0.14 * bevel;
+    } else if (u_bench == 1) {
         vec2 p = v_world_position.xz;
         vec2 to_key = p - 215.0 * u_light.xz;
         float pool = exp(-dot(to_key, to_key) / 92000.0);
@@ -165,6 +179,21 @@ void main() {
         color += vec3(0.62, 0.72, 0.80) * edge_reflection * 0.30;
         color += rim * vec3(0.10, 0.12, 0.14);
         alpha = clamp(alpha + u_alpha_edge * fresnel, 0.0, 1.0);
+    }
+
+    if (u_bench == 2) {
+        // Soft occlusion under the worktop and the two rows of handles.
+        vec3 p = v_world_position;
+        float shade = 0.70 + 0.26 * smoothstep(-810.0,-190.0,p.y);
+        shade *= 1.0 - 0.36 * smoothstep(-108.0,-31.0,p.y);
+        if (abs(normal.z) > 0.99 && abs(p.z) > 324.0) {
+            float x = mod(p.x + 190.0,380.0) - 190.0;
+            float y = p.y + (p.y > -196.0 ? 117.0 : 253.0);
+            vec2 d = vec2(max(abs(x + 10.0*u_light.x)-72.0,0.0),y+14.0);
+            shade *= 1.0 - 0.27 * exp(-dot(d,d)/220.0);
+            shade *= 1.0 - 0.22 * smoothstep(182.0,187.0,abs(x));
+        }
+        color *= shade;
     }
 
     if (u_selected > 0.0) {

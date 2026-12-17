@@ -11,11 +11,11 @@ use super::math::{Mat4, Ray, Vec3};
 
 const MAX_PITCH_RAD: f32 = 1.35;
 const MIN_DISTANCE_MM: f32 = 180.0;
-const MAX_DISTANCE_MM: f32 = 900.0;
+const MAX_DISTANCE_MM: f32 = 2550.0;
 const ORBIT_SENSITIVITY: f32 = 0.007;
 const ZOOM_SENSITIVITY: f32 = 0.12;
 const NEAR_PLANE_MM: f32 = 1.0;
-const FAR_PLANE_MM: f32 = 3000.0;
+const FAR_PLANE_MM: f32 = 4600.0;
 const INITIAL_YAW_RAD: f32 = 0.13;
 const INITIAL_PITCH_RAD: f32 = 0.27;
 const MIN_FRAMING_ASPECT: f32 = 4.0 / 3.0;
@@ -90,8 +90,12 @@ impl Camera {
     }
 
     pub fn zoom(&mut self, scroll_delta: f32) {
+        // Pull the focus lower only in the wide view, preserving horizontal pan.
+        let overview = |d: f32| ((d - 900.0) / 1000.0).clamp(0.0, 1.0);
+        let previous = overview(self.distance);
         self.distance = (self.distance * (1.0 - scroll_delta * ZOOM_SENSITIVITY))
             .clamp(MIN_DISTANCE_MM, MAX_DISTANCE_MM);
+        self.target.y -= 425.0 * (overview(self.distance) - previous);
         let min_pitch = self.min_pitch();
         self.pitch = self.pitch.max(min_pitch);
     }
@@ -295,6 +299,28 @@ mod tests {
                 .ray_from_window_pixel((1280, 720), (1280, 720), 1281.0, 360.0)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn zoom_overview_keeps_the_bench_in_frame_and_restores_focus() {
+        let mut camera = default_camera();
+        let focus = camera.target;
+        camera.zoom(-100.0);
+        for yaw in [0.13, 0.76, 1.57] {
+            camera.yaw = yaw;
+            camera.pitch = 0.48;
+            let matrix = camera.view_proj(940.0 / 720.0);
+            for x in [-600., 600.] {
+                for y in [-851., 0.] {
+                    for z in [-350., 350.] {
+                        let [px, py, _, w] = matrix.transform_point(Vec3::new(x, y, z));
+                        assert!(px.abs() < w && py.abs() < w);
+                    }
+                }
+            }
+        }
+        camera.zoom(7.0);
+        assert!((camera.target - focus).length() < 0.001);
     }
 
     #[test]

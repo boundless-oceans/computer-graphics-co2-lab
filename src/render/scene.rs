@@ -11,9 +11,9 @@ use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig};
 use super::math::Vec3;
 use super::picking::{Collider, SceneCollider};
 
-const GROUND_COLOR: [f32; 4] = [0.22, 0.30, 0.34, 1.0];
+mod bench;
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
-const BOTTLE_CAP_COLOR: [f32; 4] = [0.45, 0.35, 0.24, 1.0];
+const BOTTLE_CAP_COLOR: [f32; 4] = [0.12, 0.15, 0.17, 1.0];
 const FLASK_GLASS_COLOR: [f32; 4] = [0.56, 0.65, 0.70, 0.012];
 const FUNNEL_GLASS_COLOR: [f32; 4] = [0.60, 0.63, 0.65, 0.09];
 const STOPPER_COLOR: [f32; 4] = [0.10, 0.10, 0.11, 1.0];
@@ -23,9 +23,9 @@ const FLASK_LIQUID_COLOR: [f32; 4] = [0.56, 0.75, 0.82, 0.45];
 const MARBLE_COLOR: [f32; 4] = [0.92, 0.89, 0.82, 1.0];
 const SHADOW_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.20];
 
-const CYLINDER_SEGMENTS: u32 = 40;
+const CYLINDER_SEGMENTS: u32 = 72;
 const GLASS_BODY_SEGMENTS: u32 = 72;
-const TUBE_SEGMENTS: u32 = 16;
+const TUBE_SEGMENTS: u32 = 28;
 const GLASS_THICKNESS: f32 = 2.5;
 const FUNNEL_THICKNESS: f32 = 1.2;
 const MAX_POUR_ANGLE_RAD: f32 = 1.9;
@@ -41,6 +41,7 @@ pub(crate) enum Layer {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ObjectTransform {
     Bench,
+    Cabinet,
     Static,
     Bottle,
     BottleCap,
@@ -114,16 +115,7 @@ pub(crate) fn bottle_pour_transform(
 pub(crate) fn build_scene(config: &ExperimentConfig) -> Vec<SceneObjectData> {
     let mut objects = Vec::with_capacity(18);
 
-    let mut ground = MeshData::default();
-    add_ground(&mut ground);
-    objects.push(SceneObjectData {
-        id: None,
-        color: GROUND_COLOR,
-        mesh: ground,
-        layer: Layer::Opaque,
-        center: Vec3::new(0.0, -1.0, 0.0),
-        transform: ObjectTransform::Bench,
-    });
+    bench::add_bench(&mut objects);
 
     let bottle_base = to_vec3(config.reagent_bottle_base_mm);
     let bottle_radius = config.reagent_bottle_diameter_mm * 0.5;
@@ -294,15 +286,16 @@ pub(crate) fn build_flask_liquid(config: &ExperimentConfig, level_mm: f32) -> Me
         return mesh;
     }
     let profile = flask_profile(config);
-    let body_height = config.flask_height_mm * 0.68;
     let bottom = base_y + GLASS_THICKNESS;
     if top <= bottom + 0.5 {
         return mesh;
     }
     let inner_radius = |y: f32| (sample_profile(&profile, y).0 - GLASS_THICKNESS).max(0.5);
-    let mut points = vec![(inner_radius(base_y), bottom)];
-    if top > base_y + body_height + 0.5 {
-        points.push((inner_radius(base_y + body_height), base_y + body_height));
+    let mut points = vec![(inner_radius(bottom), bottom)];
+    for &(_, y) in &profile {
+        if y > bottom && y < top {
+            points.push((inner_radius(y), y));
+        }
     }
     points.push((inner_radius(top), top));
 
@@ -417,11 +410,30 @@ fn build_cap(config: &ExperimentConfig) -> MeshData {
         &mut mesh,
         0.0,
         0.0,
-        &[(radius, -half), (radius, half)],
+        &[
+            (radius - 0.35, -half),
+            (radius, -half + 0.45),
+            (radius, half - 0.65),
+            (radius - 0.22, half - 0.20),
+            (radius - 0.65, half),
+        ],
         CYLINDER_SEGMENTS,
         false,
         true,
     );
+    // Knurled grip stays attached to the cap during pouring.
+    for i in 0..36 {
+        let (s, c) = (TAU * i as f32 / 36.0).sin_cos();
+        let axis = Vec3::new(c, 0., s) * (radius - 0.06);
+        add_cylinder_between(
+            &mut mesh,
+            axis - Vec3::Y * (half - 0.85),
+            axis + Vec3::Y * (half - 1.0),
+            0.33,
+            8,
+            true,
+        );
+    }
     // Inner cavity, ceiling just below the closed top.
     add_lathe(
         &mut mesh,
@@ -511,11 +523,17 @@ fn add_funnel(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         (6.0, 140.0),
         (13.0, 146.0),
         (17.0, 152.0),
+        (17.9, 155.0),
         (18.0, 158.0),
+        (17.2, 161.0),
         (15.0, 164.0),
-        (10.0, 168.0),
-        (14.0, 171.0),
-        (20.0, mouth.y),
+        (11.0, 167.0),
+        (10.5, 168.0),
+        (11.2, 169.0),
+        (14.0, 170.5),
+        (19.7, mouth.y - 1.2),
+        (20.0, mouth.y - 0.5),
+        (19.8, mouth.y),
     ];
     let profile = thick_open_profile(&outer, FUNNEL_THICKNESS);
     let mut glass = MeshData::default();
@@ -615,7 +633,9 @@ fn add_stopper(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let profile = [
         (neck_radius * 0.95, base.y + height * 0.88),
         (neck_radius * 1.05, base.y + height * 0.96),
-        (neck_radius * 1.18, base.y + height * 1.03),
+        (neck_radius * 1.16, base.y + height * 1.01),
+        (neck_radius * 1.18, base.y + height * 1.02),
+        (neck_radius * 1.15, base.y + height * 1.03),
     ];
     let mut stopper = MeshData::default();
     add_lathe(
@@ -761,30 +781,32 @@ fn add_shadow(objects: &mut Vec<SceneObjectData>, center: Vec3, radius: f32) {
     });
 }
 
-fn add_ground(mesh: &mut MeshData) {
-    let y = -1.0;
-    let up = Vec3::Y;
-    let corners = [
-        Vec3::new(-400.0, y, -250.0),
-        Vec3::new(400.0, y, -250.0),
-        Vec3::new(400.0, y, 250.0),
-        Vec3::new(-400.0, y, 250.0),
-    ];
-    mesh.push_triangle(corners[0], up, corners[1], up, corners[2], up);
-    mesh.push_triangle(corners[0], up, corners[2], up, corners[3], up);
-}
-
 fn bottle_profile(config: &ExperimentConfig) -> Vec<(f32, f32)> {
     let [_, base_y, _] = config.reagent_bottle_base_mm;
     let radius = config.reagent_bottle_diameter_mm * 0.5;
     let height = config.reagent_bottle_height_mm;
     vec![
-        (radius, base_y),
+        (radius - 2.0, base_y),
+        (radius - 0.65, base_y + 0.45),
+        (radius - 0.15, base_y + 1.1),
+        (radius, base_y + 2.2),
         (radius, base_y + height * 0.60),
-        (radius * 0.92, base_y + height * 0.70),
-        (radius * 0.52, base_y + height * 0.80),
-        (radius * 0.40, base_y + height * 0.86),
+        (radius * 0.995, base_y + height * 0.63),
+        (radius * 0.974, base_y + height * 0.66),
+        (radius * 0.928, base_y + height * 0.69),
+        (radius * 0.847, base_y + height * 0.72),
+        (radius * 0.705, base_y + height * 0.75),
+        (radius * 0.535, base_y + height * 0.78),
+        (radius * 0.45, base_y + height * 0.80),
+        (radius * 0.407, base_y + height * 0.82),
+        (radius * 0.40, base_y + height * 0.84),
+        (radius * 0.40, base_y + height * 0.89),
+        (radius * 0.44, base_y + height * 0.895),
+        (radius * 0.44, base_y + height * 0.91),
+        (radius * 0.40, base_y + height * 0.915),
         (radius * 0.40, base_y + height * 0.93),
+        (radius * 0.32, base_y + height * 0.93),
+        (radius * 0.32, base_y + height * 0.84),
     ]
 }
 
@@ -795,11 +817,17 @@ fn flask_profile(config: &ExperimentConfig) -> Vec<(f32, f32)> {
     let body_height = height * 0.68;
     let neck_radius = radius * 0.28;
     vec![
-        (radius, base_y),
+        (radius - 3.0, base_y),
+        (radius - 1.0, base_y + 0.6),
+        (radius - 0.2, base_y + 1.6),
+        (radius, base_y + 3.0),
         (radius, base_y + body_height * 0.12),
         (radius * 0.90, base_y + body_height * 0.40),
         (radius * 0.65, base_y + body_height * 0.72),
+        (radius * 0.38, base_y + body_height * 0.95),
         (neck_radius * 1.15, base_y + body_height),
+        (neck_radius * 1.04, base_y + body_height + 4.0),
+        (neck_radius, base_y + body_height + 9.0),
         (
             neck_radius,
             base_y + body_height + (height - body_height) * 0.60,
