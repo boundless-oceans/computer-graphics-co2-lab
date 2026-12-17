@@ -5,6 +5,9 @@ in vec3 v_world_position;
 
 uniform vec4 u_color;
 uniform vec4 u_light; // xyz points toward the key, w scales its intensity
+uniform vec4 u_motion; // elapsed seconds, transferred fraction, gas active, stream source y
+uniform vec2 u_pour_center;
+uniform vec4 u_impacts[16]; // eight xz, age, radius records per vessel
 uniform int u_surface; // 1 worktop, 2 enamel panels, 3 room, 4 amber
 uniform float u_selected;
 uniform float u_unlit;
@@ -111,9 +114,62 @@ vec4 shade_flask(vec3 normal, vec3 view_direction) {
     return vec4(color, alpha);
 }
 
+vec4 liquid_surface(vec3 view, vec2 center, float activity) {
+    vec2 delta = v_world_position.xz - center;
+    float r = length(delta);
+    float phase = r * 0.83 - u_motion.x * 13.0;
+    float envelope = activity * exp(-r * 0.045);
+    vec2 slope = delta / max(r,0.001) * cos(phase) * envelope * 0.17;
+    float rings = 0.48 * pow(max(sin(phase),0.0),5.0) * envelope;
+    if (u_motion.z > 0.0) {
+        int first = u_surface == 6 ? 0 : 8;
+        for (int i=first; i<first+8; ++i) {
+            vec4 hit = u_impacts[i];
+            if (hit.w <= 0.0) continue;
+            vec2 d = v_world_position.xz - hit.xy;
+            float distance_mm = length(d);
+            float front = distance_mm - (hit.w + hit.z*40.0);
+            float wave = exp(-0.55*front*front) * (1.0-smoothstep(0.0,0.38,hit.z));
+            slope += 0.14 * wave * front * d/max(distance_mm,0.01);
+            rings += wave * hit.w*0.33;
+        }
+    }
+    rings = min(rings,1.0);
+    vec3 n = normalize(vec3(slope.x,1.0,slope.y));
+    vec3 ray = reflect(-view,n);
+    float edge = pow(1.0-clamp(dot(n,view),0.0,1.0),3.0);
+    float light = pow(max(dot(ray,normalize(u_light.xyz)),0.0),32.0)*u_light.w;
+    vec3 color = mix(u_color.rgb, vec3(0.83,0.95,1.0),0.22+0.38*edge);
+    color += vec3(0.3*light + 0.24*rings + 0.05*u_selected);
+    return vec4(color,clamp(u_color.a+0.14*edge+0.20*rings,0.0,0.92));
+}
+
 void main() {
     vec3 normal = normalize(v_normal);
     vec3 view_direction = normalize(u_camera_position - v_world_position);
+    if (u_surface == 5) {
+        float drop = u_motion.w - v_world_position.y;
+        float lead = smoothstep(0.0,0.08,u_motion.y-drop*0.00048);
+        float tail = 1.0-smoothstep(0.91,1.0,u_motion.y);
+        float glint = 0.5+0.5*sin(drop*0.56-u_motion.x*33.0);
+        float edge = pow(1.0-abs(dot(normal,view_direction)),2.0);
+        float spec = window_glint(reflect(-view_direction,normal));
+        frag_color = vec4(mix(u_color.rgb,vec3(1),edge+0.35*spec),
+            lead*tail*(0.22+0.31*edge+0.14*glint+0.2*spec));
+        return;
+    }
+    if ((u_surface == 6 || u_surface == 7) && normal.y > 0.99) {
+        float pour = smoothstep(0.0,0.15,u_motion.y)*(1.0-smoothstep(0.82,1.0,u_motion.y));
+        frag_color = liquid_surface(view_direction,u_pour_center,u_surface == 6 ? pour : 0.0);
+        return;
+    }
+    if (u_surface == 8) {
+        float edge = pow(1.0-abs(dot(normal,view_direction)),1.6);
+        float sparkle = pow(max(dot(normal,normalize(view_direction+normalize(u_light.xyz))),0.0),12.0);
+        frag_color = vec4(mix(vec3(0.52,0.77,0.83),vec3(1),edge+sparkle),
+            min(0.94,0.09+0.62*edge+0.85*sparkle*u_light.w));
+        return;
+    }
     if (u_surface == 3) {
         float facing = max(dot(normal,normalize(vec3(-0.4,0.8,0.45))),0.0);
         float height = smoothstep(-850.0,800.0,v_world_position.y);

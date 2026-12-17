@@ -29,7 +29,9 @@ const GLASS_BODY_SEGMENTS: u32 = 72;
 const TUBE_SEGMENTS: u32 = 28;
 const GLASS_THICKNESS: f32 = 2.5;
 const FUNNEL_THICKNESS: f32 = 1.2;
-const MAX_POUR_ANGLE_RAD: f32 = 1.9;
+const MAX_POUR_ANGLE_RAD: f32 = 1.68;
+pub(crate) const MOUTH_HEIGHT_RATIO: f32 = 0.93;
+pub(crate) const STREAM_OFFSET: Vec3 = Vec3::new(-6.0, 10.0, 0.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layer {
@@ -47,6 +49,7 @@ pub(crate) enum ObjectTransform {
     Static,
     Bottle,
     BottleCap,
+    Stream,
     Marble,
     Shadow(f32),
 }
@@ -132,6 +135,7 @@ pub(crate) fn build_scene(config: &ExperimentConfig) -> Vec<SceneObjectData> {
     add_stopper(&mut objects, config);
 
     add_funnel(&mut objects, config);
+    add_stream(&mut objects, config);
     add_delivery_tube(&mut objects, config);
 
     let beaker_base = to_vec3(config.beaker_base_mm);
@@ -516,6 +520,42 @@ fn add_flask(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     });
 }
 
+// Horizontal velocity decays relative to downward speed. Inside the stem
+// the stream is constrained to the funnel axis.
+pub(crate) fn stream_x(drop: f32) -> f32 {
+    STREAM_OFFSET.x * (1.0 - drop / 26.0).clamp(0.0, 1.0).powi(3)
+}
+
+fn add_stream(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
+    let mouth = to_vec3(config.funnel_mouth_mm);
+    let start = mouth.y + STREAM_OFFSET.y;
+    let bottom = config.funnel_tip_mm[1];
+    let mut mesh = MeshData::default();
+    let mut profile = vec![(1.33, bottom)];
+    for i in (0..=16).rev() {
+        let drop = i as f32 * 2.0;
+        if start - drop > bottom {
+            profile.push((1.33 + 0.78 * (-drop / 10.).exp(), start - drop));
+        }
+    }
+    add_lathe(&mut mesh, mouth.x, mouth.z, &profile, 24, false, false);
+    for v in mesh.vertices.chunks_exact_mut(6) {
+        let drop = start - v[1];
+        v[0] += stream_x(drop);
+        let slope = (stream_x(drop + 0.01) - stream_x(drop)) / 0.01;
+        let n = Vec3::new(v[3], v[4] + slope * v[3], v[5]).normalize();
+        v[3..].copy_from_slice(&n.to_array());
+    }
+    objects.push(SceneObjectData {
+        id: None,
+        color: [0.65, 0.86, 0.96, 0.45],
+        mesh,
+        layer: Layer::Liquid,
+        center: mouth,
+        transform: ObjectTransform::Stream,
+    });
+}
+
 fn add_funnel(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let tip = to_vec3(config.funnel_tip_mm);
     let mouth = to_vec3(config.funnel_mouth_mm);
@@ -807,8 +847,8 @@ fn bottle_profile(config: &ExperimentConfig) -> Vec<(f32, f32)> {
         (radius * 0.44, base_y + height * 0.895),
         (radius * 0.44, base_y + height * 0.91),
         (radius * 0.40, base_y + height * 0.915),
-        (radius * 0.40, base_y + height * 0.93),
-        (radius * 0.32, base_y + height * 0.93),
+        (radius * 0.40, base_y + height * MOUTH_HEIGHT_RATIO),
+        (radius * 0.32, base_y + height * MOUTH_HEIGHT_RATIO),
         (radius * 0.32, base_y + height * 0.84),
     ]
 }
@@ -1250,6 +1290,24 @@ fn to_vec3(point: [f32; 3]) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_runs_from_lip_into_funnel_stem() {
+        let config = ExperimentConfig::default();
+        let mut stream = Vec::new();
+        add_stream(&mut stream, &config);
+        let [x, y, z] = config.funnel_mouth_mm;
+        let top = y + STREAM_OFFSET.y;
+        let mesh = &stream[0].mesh;
+        assert_eq!(max_y(mesh), top);
+        assert_eq!(stream_x(0.), STREAM_OFFSET.x);
+        for v in mesh.vertices.chunks_exact(6) {
+            assert!(v[1] >= config.funnel_tip_mm[1]);
+            if v[1] < 136. {
+                assert!((v[0] - x).hypot(v[2] - z) < 2.);
+            }
+        }
+    }
 
     #[test]
     fn curved_profiles_share_normals_but_stepped_lips_keep_an_edge() {

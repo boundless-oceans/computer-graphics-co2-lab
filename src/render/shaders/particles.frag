@@ -10,7 +10,7 @@ void main() {
         discard;
     }
 
-    float alpha = (1.0 - v_age) * 0.75;
+    float alpha = (1.0 - v_age) * 0.18 * (1.0 - smoothstep(0.15,1.0,dot(offset,offset)));
     vec3 color = mix(vec3(0.55, 0.80, 0.95), vec3(0.88, 0.96, 1.0), 1.0 - v_age);
     frag_color = vec4(color, alpha);
 }

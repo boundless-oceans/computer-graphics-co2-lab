@@ -391,6 +391,9 @@ struct Uniforms {
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
     shadow_center: Option<glow::UniformLocation>,
+    motion: Option<glow::UniformLocation>,
+    impacts: Option<glow::UniformLocation>,
+    pour_center: Option<glow::UniformLocation>,
     surface: Option<glow::UniformLocation>,
     shadow_radius: Option<glow::UniformLocation>,
     fresnel: Option<glow::UniformLocation>,
@@ -493,6 +496,9 @@ impl Renderer {
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
             shadow_center: unsafe { gl.get_uniform_location(program, "u_shadow_center") },
+            motion: unsafe { gl.get_uniform_location(program, "u_motion") },
+            impacts: unsafe { gl.get_uniform_location(program, "u_impacts[0]") },
+            pour_center: unsafe { gl.get_uniform_location(program, "u_pour_center") },
             surface: unsafe { gl.get_uniform_location(program, "u_surface") },
             shadow_radius: unsafe { gl.get_uniform_location(program, "u_shadow_radius") },
             fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
@@ -802,7 +808,8 @@ impl Renderer {
             config: config.clone(),
             bottle_mouth: Vec3::new(
                 config.reagent_bottle_base_mm[0],
-                config.reagent_bottle_base_mm[1] + config.reagent_bottle_height_mm,
+                config.reagent_bottle_base_mm[1]
+                    + config.reagent_bottle_height_mm * scene::MOUTH_HEIGHT_RATIO,
                 config.reagent_bottle_base_mm[2],
             ),
             bottle_base: Vec3::new(
@@ -1006,6 +1013,23 @@ impl Renderer {
             );
             self.gl
                 .uniform_3_f32(self.uniforms.camera_up.as_ref(), up.x, up.y, up.z);
+            let transfer = pour_timing::transferred_fraction(snapshot.pour_progress);
+            let flowing =
+                self.current_pouring && pour_timing::is_transferring(snapshot.pour_progress);
+            let time = snapshot.pour_progress * self.config.pour_duration.as_secs_f32()
+                + snapshot.reaction_progress * self.config.reaction_duration.as_secs_f32();
+            self.gl.uniform_4_f32(
+                self.uniforms.motion.as_ref(),
+                time,
+                transfer,
+                if snapshot.gas_active { 1.0 } else { 0.0 },
+                self.funnel_mouth.y + scene::STREAM_OFFSET.y,
+            );
+            let tip = self.config.funnel_tip_mm;
+            self.gl
+                .uniform_2_f32(self.uniforms.pour_center.as_ref(), tip[0], tip[2]);
+            self.gl
+                .uniform_4_f32_slice(self.uniforms.impacts.as_ref(), self.bubbles.impacts());
             let identity = Mat4::identity().to_array();
             let bottle_model = self.current_bottle_transform.to_array();
             let cap_on_bottle = self
@@ -1025,9 +1049,10 @@ impl Renderer {
                 .multiply(Mat4::translation(-self.flask_base))
                 .to_array();
             let model_for = |transform| match transform {
-                ObjectTransform::Bench | ObjectTransform::Cabinet | ObjectTransform::Static => {
-                    identity
-                }
+                ObjectTransform::Stream
+                | ObjectTransform::Bench
+                | ObjectTransform::Cabinet
+                | ObjectTransform::Static => identity,
                 ObjectTransform::Bottle => bottle_model,
                 ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
@@ -1091,8 +1116,12 @@ impl Renderer {
             }
             for index in self.sorted_indices(Layer::Liquid) {
                 let object = &self.objects[index];
+                if matches!(object.transform, ObjectTransform::Stream) && !flowing {
+                    continue;
+                }
                 self.draw_object(object, identity, selected, false);
             }
+            self.gl.uniform_1_i32(self.uniforms.surface.as_ref(), 0);
             let flask_selected = selected == Some(EquipmentId::ReactionFlask);
             self.draw_mesh(
                 &self.flask_meniscus_mesh,
@@ -1115,7 +1144,9 @@ impl Renderer {
                 [0.0, 0.0],
                 0.0,
             );
+            self.gl.uniform_1_i32(self.uniforms.surface.as_ref(), 8);
             self.draw_bubbles();
+            self.gl.uniform_1_i32(self.uniforms.surface.as_ref(), 0);
             let mut beaker_glass = None;
             for index in self.sorted_indices(Layer::Glass) {
                 let object = &self.objects[index];
@@ -1142,9 +1173,19 @@ impl Renderer {
                 let frame = self.particles.frame();
                 let mut data = Vec::with_capacity(frame.particles.len() * 4);
                 for particle in frame.particles {
-                    data.push(particle.position[0]);
+                    let lip = self.funnel_mouth + scene::STREAM_OFFSET;
+                    let drop = lip.y - particle.position[1];
+                    if drop < 0.0 || particle.position[1] < self.config.funnel_tip_mm[1] {
+                        continue;
+                    }
+                    let spread = (0.34 - drop * 0.007).max(0.08);
+                    data.push(
+                        self.funnel_mouth.x
+                            + scene::stream_x(drop)
+                            + (particle.position[0] - lip.x) * spread,
+                    );
                     data.push(particle.position[1]);
-                    data.push(particle.position[2]);
+                    data.push(lip.z + (particle.position[2] - lip.z) * spread);
                     let normalized_age = if frame.lifetime > 0.0 {
                         (particle.age / frame.lifetime).clamp(0.0, 1.0)
                     } else {
@@ -1152,7 +1193,8 @@ impl Renderer {
                     };
                     data.push(normalized_age);
                 }
-                (data, frame.particles.len() as i32)
+                let count = (data.len() / 4) as i32;
+                (data, count)
             };
             if particle_count > 0 {
                 self.particle_gpu.upload(&self.gl, &particle_data);
@@ -1184,11 +1226,11 @@ impl Renderer {
         let gravity = Vec3::new(0.0, -1.0, 0.0);
         let lip_direction = gravity - bottle_up * gravity.dot(bottle_up);
         let lip_offset = if lip_direction.length() > 1e-4 {
-            lip_direction.normalize() * 9.0
+            lip_direction.normalize() * (self.bottle_radius * 0.36)
         } else {
             Vec3::new(0.0, 0.0, 0.0)
         };
-        let pour_target = self.funnel_mouth + Vec3::new(0.0, 8.0, 0.0) - lip_offset;
+        let pour_target = self.funnel_mouth + scene::STREAM_OFFSET - lip_offset;
         self.current_bottle_transform =
             scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, pour_target);
         self.current_pouring = pouring;
@@ -1220,22 +1262,7 @@ impl Renderer {
         if snapshot.stage == ExperimentStage::AwaitReagent {
             self.particles.reset();
         } else {
-            let mouth = self
-                .current_bottle_transform
-                .transform_point(self.bottle_mouth);
-            let above_mouth = self
-                .current_bottle_transform
-                .transform_point(self.bottle_mouth - Vec3::new(0.0, 1.0, 0.0));
-            let mouth = Vec3::new(mouth[0], mouth[1], mouth[2]);
-            let above_mouth = Vec3::new(above_mouth[0], above_mouth[1], above_mouth[2]);
-            let bottle_up = (mouth - above_mouth).normalize();
-            let gravity = Vec3::new(0.0, -1.0, 0.0);
-            let lip_direction = gravity - bottle_up * gravity.dot(bottle_up);
-            let lip = if lip_direction.length() > 1e-4 {
-                mouth + lip_direction.normalize() * 9.0
-            } else {
-                mouth
-            };
+            let lip = self.funnel_mouth + scene::STREAM_OFFSET;
             let rate = if pouring && pour_timing::is_transferring(snapshot.pour_progress) {
                 DEFAULT_RATE_PER_SECOND
             } else {
@@ -1345,6 +1372,14 @@ impl Renderer {
                 match object.transform {
                     _ if object.layer == Layer::Room => 3,
                     ObjectTransform::Bottle if self.scene_color_texture.is_some() => 4,
+                    ObjectTransform::Stream => 5,
+                    _ if object.layer == Layer::Liquid => {
+                        if object.id == Some(EquipmentId::ReactionFlask) {
+                            6
+                        } else {
+                            7
+                        }
+                    }
                     ObjectTransform::Bench => 1,
                     ObjectTransform::Cabinet => 2,
                     _ => 0,
