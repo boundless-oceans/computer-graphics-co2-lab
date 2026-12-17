@@ -1,7 +1,7 @@
 //! 1200 x 700 mm island bench. Batch the parts by finish.
 use super::{Layer, MeshData, ObjectTransform, SceneObjectData, Vec3, add_cylinder_between};
 
-fn block(mesh: &mut MeshData, center: [f32; 3], size: [f32; 3]) {
+pub(super) fn block(mesh: &mut MeshData, center: [f32; 3], size: [f32; 3]) {
     let c = super::to_vec3(center);
     let axes = [
         Vec3::new(size[0], 0., 0.),

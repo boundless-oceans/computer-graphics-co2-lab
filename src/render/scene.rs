@@ -12,6 +12,7 @@ use super::math::Vec3;
 use super::picking::{Collider, SceneCollider};
 
 mod bench;
+mod room;
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
 const BOTTLE_CAP_COLOR: [f32; 4] = [0.12, 0.15, 0.17, 1.0];
 const FLASK_GLASS_COLOR: [f32; 4] = [0.56, 0.65, 0.70, 0.012];
@@ -32,6 +33,7 @@ const MAX_POUR_ANGLE_RAD: f32 = 1.9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layer {
+    Room,
     Opaque,
     Shadow,
     Liquid,
@@ -115,6 +117,7 @@ pub(crate) fn bottle_pour_transform(
 pub(crate) fn build_scene(config: &ExperimentConfig) -> Vec<SceneObjectData> {
     let mut objects = Vec::with_capacity(18);
 
+    room::add_room(&mut objects);
     bench::add_bench(&mut objects);
 
     let bottle_base = to_vec3(config.reagent_bottle_base_mm);
@@ -919,39 +922,43 @@ fn add_lathe(
         return;
     }
 
-    for pair in profile.windows(2) {
+    // Share normals across curved shoulders, keeping hard steps at rims and caps.
+    let band_normal = |i: usize| {
+        let (r0, y0) = profile[i];
+        let (r1, y1) = profile[i + 1];
+        Vec3::new(y1 - y0, r0 - r1, 0.).normalize()
+    };
+    for (i, pair) in profile.windows(2).enumerate() {
         let (bottom_radius, bottom_y) = pair[0];
         let (top_radius, top_y) = pair[1];
-        if (bottom_y - top_y).abs() < f32::EPSILON
-            && (bottom_radius - top_radius).abs() < f32::EPSILON
-        {
+        let n = band_normal(i);
+        if n == Vec3::new(0., 0., 0.) {
             continue;
         }
-        let delta_radius = top_radius - bottom_radius;
-        let delta_y = top_y - bottom_y;
-        let normal_length = (delta_y * delta_y + delta_radius * delta_radius).sqrt();
-        if normal_length < f32::EPSILON {
-            continue;
-        }
-        let radial_normal = delta_y / normal_length;
-        let vertical_normal = -delta_radius / normal_length;
-
+        let blend = |other: Vec3| {
+            if n.dot(other) > 0.84 {
+                (n + other).normalize()
+            } else {
+                n
+            }
+        };
+        let lower = if i > 0 { blend(band_normal(i - 1)) } else { n };
+        let upper = if i + 2 < profile.len() {
+            blend(band_normal(i + 1))
+        } else {
+            n
+        };
+        let rotate = |v: Vec3, c: f32, s: f32| Vec3::new(v.x * c, v.y, v.x * s);
         for index in 0..segments {
             let angle_0 = TAU * index as f32 / segments as f32;
             // Reuse angle zero at the seam so deformation preserves identical vertices.
             let angle_1 = TAU * ((index + 1) % segments) as f32 / segments as f32;
             let (sin_0, cos_0) = angle_0.sin_cos();
             let (sin_1, cos_1) = angle_1.sin_cos();
-            let normal_0 = Vec3::new(
-                radial_normal * cos_0,
-                vertical_normal,
-                radial_normal * sin_0,
-            );
-            let normal_1 = Vec3::new(
-                radial_normal * cos_1,
-                vertical_normal,
-                radial_normal * sin_1,
-            );
+            let lo0 = rotate(lower, cos_0, sin_0);
+            let lo1 = rotate(lower, cos_1, sin_1);
+            let hi0 = rotate(upper, cos_0, sin_0);
+            let hi1 = rotate(upper, cos_1, sin_1);
             let bottom_0 = Vec3::new(
                 center_x + bottom_radius * cos_0,
                 bottom_y,
@@ -973,8 +980,8 @@ fn add_lathe(
                 center_z + top_radius * sin_1,
             );
 
-            mesh.push_triangle(bottom_0, normal_0, bottom_1, normal_1, top_1, normal_1);
-            mesh.push_triangle(bottom_0, normal_0, top_1, normal_1, top_0, normal_0);
+            mesh.push_triangle(bottom_0, lo0, bottom_1, lo1, top_1, hi1);
+            mesh.push_triangle(bottom_0, lo0, top_1, hi1, top_0, hi0);
         }
     }
 
@@ -1243,6 +1250,32 @@ fn to_vec3(point: [f32; 3]) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curved_profiles_share_normals_but_stepped_lips_keep_an_edge() {
+        let mut mesh = MeshData::default();
+        let profile = [(10., 0.), (10., 10.), (9., 14.), (7., 14.)];
+        add_lathe(&mut mesh, 0., 0., &profile, 8, false, false);
+        let normal = |i: usize| &mesh.vertices[i * 6 + 3..i * 6 + 6];
+        let band = 8 * 6;
+        assert_eq!(normal(5), normal(band));
+        assert_ne!(normal(band + 5), normal(2 * band));
+    }
+
+    #[test]
+    fn room_fittings_are_separate_from_the_experiment() {
+        let mut room = Vec::new();
+        room::add_room(&mut room);
+        assert!(!room.is_empty());
+        for batch in room {
+            assert_eq!(batch.layer, Layer::Room);
+            assert!(batch.id.is_none());
+            for v in batch.mesh.vertices.chunks_exact(6) {
+                assert!(v.iter().all(|a| a.is_finite()));
+                assert!(v[0].abs().max(v[2].abs()) > 2600.);
+            }
+        }
+    }
 
     #[test]
     fn beaker_spout_extends_both_rim_edges_without_a_crossbar() {

@@ -5,7 +5,7 @@ in vec3 v_world_position;
 
 uniform vec4 u_color;
 uniform vec4 u_light; // xyz points toward the key, w scales its intensity
-uniform int u_bench; // 1 worktop, 2 enamel panels
+uniform int u_surface; // 1 worktop, 2 enamel panels, 3 room, 4 amber
 uniform float u_selected;
 uniform float u_unlit;
 uniform vec2 u_shadow_center;
@@ -30,11 +30,39 @@ float vertical_reflection(vec3 reflected, vec3 softbox) {
         * (1.0 - smoothstep(0.15, 0.9, abs(reflected.y - softbox.y)));
 }
 
+// A pair of narrow window panes reflected by the curved glass.
+float window_glint(vec3 ray) {
+    vec2 dir = normalize(ray.xz + vec2(0.0001));
+    float a = dot(dir,vec2(0.80,0.60));
+    float pane = 1.0 - smoothstep(0.045,0.080,abs(abs(a)-0.075));
+    return pane * smoothstep(0.4,0.75,ray.z) * (1.0-smoothstep(0.34,0.85,abs(ray.y-0.24)));
+}
+
+vec3 amber_glass(vec3 n,vec3 view) {
+    vec3 ray = reflect(-view,n);
+    float cos_i = clamp(dot(n,view),0.0,1.0);
+    float edge = pow(1.0-cos_i,3.0);
+    vec2 size = vec2(textureSize(u_scene_color,0));
+    vec2 bend = vec2(dot(n,u_camera_right),dot(n,u_camera_up));
+    vec3 behind = texture(u_scene_color,(gl_FragCoord.xy-0.014*size.y*bend)/size).rgb;
+    // Approximate absorption through two walls. Grazing paths cross more glass.
+    float path = 1.0/sqrt(0.14+cos_i*cos_i);
+    vec3 tint = exp(-vec3(0.59,1.32,3.85)*path);
+    float key = max(dot(n,normalize(u_light.xyz)),0.0)*u_light.w;
+    vec3 body = (behind * 0.55 + vec3(0.55,0.45,0.19) * (0.72+key*0.85))*tint;
+    float strip = vertical_reflection(ray,normalize(u_light.xyz));
+    float gloss = 0.31*window_glint(ray) + (0.10*strip+0.28*pow(strip,8.0))*u_light.w;
+    gloss += 0.20*pow(max(ray.y,0.0),22.0);
+    vec3 result = body + vec3(0.88,0.94,1.0)*(0.025+gloss+0.20*edge);
+    return mix(result,vec3(1.0,0.74,0.20),u_selected*(0.12+0.42*edge));
+}
+
 vec4 shade_beaker(vec3 normal, vec3 view_direction) {
     float incidence = dot(normal, view_direction);
     float grazing = pow(1.0 - abs(incidence), 3.0);
     vec3 reflected = reflect(-view_direction, normal);
     float strip = vertical_reflection(reflected, normalize(u_light.xyz)) * u_light.w;
+    strip += 0.95 * window_glint(reflected);
     float lip = smoothstep(0.42, 0.95, abs(normal.y));
     vec3 reflection_color = mix(vec3(0.66, 0.74, 0.78), vec3(0.95, 0.97, 0.98), min(1.0, max(strip, lip)));
     reflection_color = mix(reflection_color, vec3(1.0, 0.82, 0.25), 0.45 * u_selected * grazing);
@@ -73,17 +101,31 @@ vec4 shade_flask(vec3 normal, vec3 view_direction) {
     float front_wall = smoothstep(0.0, 0.35, incidence);
     float strip = vertical_reflection(reflected, normalize(u_light.xyz)) * u_light.w
         * front_wall * mix(0.35, 1.0, shoulder);
+    strip += 0.70 * front_wall * window_glint(reflected);
+    strip += 0.50 * front_wall * vertical_reflection(reflected,normalize(vec3(0.84,0.20,0.48)));
     float foot_and_lip = smoothstep(0.72, 0.96, tilt);
 
     vec3 color = mix(u_color.rgb, vec3(0.96, 0.98, 1.0), min(1.0, max(strip, foot_and_lip)));
     color = mix(color, vec3(1.0, 0.82, 0.25), u_selected * 0.55 * grazing);
-    float alpha = u_color.a + 0.26 * grazing + 0.34 * strip + 0.08 * foot_and_lip;
+    float alpha = u_color.a + 0.34 * grazing + 0.34 * strip + 0.08 * foot_and_lip;
     return vec4(color, alpha);
 }
 
 void main() {
     vec3 normal = normalize(v_normal);
     vec3 view_direction = normalize(u_camera_position - v_world_position);
+    if (u_surface == 3) {
+        float facing = max(dot(normal,normalize(vec3(-0.4,0.8,0.45))),0.0);
+        float height = smoothstep(-850.0,800.0,v_world_position.y);
+        vec3 shade = u_color.rgb * (0.58 + 0.24*facing + 0.14*height);
+        if (u_color.r > 0.9) shade = mix(vec3(0.53,0.74,0.79), u_color.rgb,height);
+        frag_color = vec4(mix(shade,vec3(0.41,0.54,0.59),0.24),1.0);
+        return;
+    }
+    if (u_surface == 4) {
+        frag_color = vec4(amber_glass(normal,view_direction),1.0);
+        return;
+    }
     if (u_beaker_glass) {
         frag_color = shade_beaker(normal, view_direction);
         return;
@@ -99,10 +141,10 @@ void main() {
     vec3 color;
     float alpha = u_color.a;
 
-    if (u_bench == 1 && normal.y < 0.5) {
+    if (u_surface == 1 && normal.y < 0.5) {
         float bevel = smoothstep(-4.0,-1.0,v_world_position.y);
         color = u_color.rgb * (0.49 + 0.24 * max(dot(normal,u_light.xyz),0.0) * u_light.w) + 0.14 * bevel;
-    } else if (u_bench == 1) {
+    } else if (u_surface == 1) {
         vec2 p = v_world_position.xz;
         vec2 to_key = p - 215.0 * u_light.xz;
         float pool = exp(-dot(to_key, to_key) / 92000.0);
@@ -181,7 +223,7 @@ void main() {
         alpha = clamp(alpha + u_alpha_edge * fresnel, 0.0, 1.0);
     }
 
-    if (u_bench == 2) {
+    if (u_surface == 2) {
         // Soft occlusion under the worktop and the two rows of handles.
         vec3 p = v_world_position;
         float shade = 0.70 + 0.26 * smoothstep(-810.0,-190.0,p.y);

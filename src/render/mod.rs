@@ -391,7 +391,7 @@ struct Uniforms {
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
     shadow_center: Option<glow::UniformLocation>,
-    bench: Option<glow::UniformLocation>,
+    surface: Option<glow::UniformLocation>,
     shadow_radius: Option<glow::UniformLocation>,
     fresnel: Option<glow::UniformLocation>,
     reflectivity: Option<glow::UniformLocation>,
@@ -416,6 +416,7 @@ pub struct Renderer {
     particle_gpu: ParticleGpu,
     particles: ParticleSystem,
     background_program: glow::Program,
+    background_blur: Option<glow::UniformLocation>,
     background_view_proj: Option<glow::UniformLocation>,
     light_uniform: Option<glow::UniformLocation>,
     light: KeyLight,
@@ -492,7 +493,7 @@ impl Renderer {
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
             shadow_center: unsafe { gl.get_uniform_location(program, "u_shadow_center") },
-            bench: unsafe { gl.get_uniform_location(program, "u_bench") },
+            surface: unsafe { gl.get_uniform_location(program, "u_surface") },
             shadow_radius: unsafe { gl.get_uniform_location(program, "u_shadow_radius") },
             fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
             reflectivity: unsafe { gl.get_uniform_location(program, "u_reflectivity") },
@@ -542,6 +543,7 @@ impl Renderer {
                 return Err(error);
             }
         };
+        let background_blur = unsafe { gl.get_uniform_location(background_program, "u_blur") };
         let background_view_proj =
             unsafe { gl.get_uniform_location(background_program, "u_view_proj") };
         let light_uniform = unsafe { gl.get_uniform_location(program, "u_light") };
@@ -774,6 +776,7 @@ impl Renderer {
             particle_gpu,
             particles: ParticleSystem::new(),
             background_program,
+            background_blur,
             background_view_proj,
             light_uniform,
             light: KeyLight::default(),
@@ -970,6 +973,7 @@ impl Renderer {
             self.gl.depth_mask(false);
             self.gl.disable(glow::BLEND);
             self.gl.use_program(Some(self.background_program));
+            self.gl.uniform_1_f32(self.background_blur.as_ref(), 0.0);
             let view_proj = self.camera.view_proj(aspect).to_array();
             self.gl.uniform_matrix_4_f32_slice(
                 self.background_view_proj.as_ref(),
@@ -992,6 +996,16 @@ impl Renderer {
             self.gl
                 .uniform_3_f32(self.uniforms.camera_position.as_ref(), eye.x, eye.y, eye.z);
 
+            let right = self.camera.right();
+            let up = self.camera.up();
+            self.gl.uniform_3_f32(
+                self.uniforms.camera_right.as_ref(),
+                right.x,
+                right.y,
+                right.z,
+            );
+            self.gl
+                .uniform_3_f32(self.uniforms.camera_up.as_ref(), up.x, up.y, up.z);
             let identity = Mat4::identity().to_array();
             let bottle_model = self.current_bottle_transform.to_array();
             let cap_on_bottle = self
@@ -1023,12 +1037,41 @@ impl Renderer {
 
             self.gl.disable(glow::BLEND);
             self.gl.depth_mask(true);
+            for object in self.objects.iter().filter(|o| o.layer == Layer::Room) {
+                self.draw_object(object, identity, None, false);
+            }
+            if let Some(texture) = self.scene_color_texture {
+                self.capture_scene(texture, width, height);
+                self.gl.disable(glow::DEPTH_TEST);
+                self.gl.use_program(Some(self.background_program));
+                let blur = (2.1 - self.camera.distance / 1500.0).clamp(0.45, 1.8);
+                self.gl.uniform_1_f32(self.background_blur.as_ref(), blur);
+                self.gl.bind_vertex_array(Some(self.background_vao));
+                self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                self.gl.bind_vertex_array(None);
+                self.gl.use_program(Some(self.program));
+                self.gl.enable(glow::DEPTH_TEST);
+                self.gl.bind_texture(glow::TEXTURE_2D, None);
+            }
             for object in &self.objects {
-                if object.layer != Layer::Opaque {
+                if object.layer != Layer::Opaque
+                    || matches!(object.transform, ObjectTransform::Bottle)
+                {
                     continue;
                 }
                 self.draw_object(object, model_for(object.transform), selected, false);
             }
+            if let Some(texture) = self.scene_color_texture {
+                self.capture_scene(texture, width, height);
+            }
+            for object in self
+                .objects
+                .iter()
+                .filter(|o| matches!(o.transform, ObjectTransform::Bottle))
+            {
+                self.draw_object(object, bottle_model, selected, false);
+            }
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
             self.draw_label(&view_proj);
             self.gl.use_program(Some(self.program));
 
@@ -1086,34 +1129,7 @@ impl Renderer {
             }
             if let (Some(index), Some(texture)) = (beaker_glass, self.scene_color_texture) {
                 // Capture the equipment and liquids before drawing the receiving glass.
-                self.gl.active_texture(glow::TEXTURE0);
-                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                if self.scene_color_size != (width, height) {
-                    self.gl.copy_tex_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        glow::RGB8,
-                        0,
-                        0,
-                        width,
-                        height,
-                        0,
-                    );
-                    self.scene_color_size = (width, height);
-                } else {
-                    self.gl
-                        .copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
-                }
-                let right = self.camera.right();
-                let up = self.camera.up();
-                self.gl.uniform_3_f32(
-                    self.uniforms.camera_right.as_ref(),
-                    right.x,
-                    right.y,
-                    right.z,
-                );
-                self.gl
-                    .uniform_3_f32(self.uniforms.camera_up.as_ref(), up.x, up.y, up.z);
+                self.capture_scene(texture, width, height);
                 self.gl
                     .uniform_1_i32(self.uniforms.beaker_glass.as_ref(), 1);
                 self.draw_object(&self.objects[index], identity, selected, false);
@@ -1253,6 +1269,22 @@ impl Renderer {
         indices
     }
 
+    // Copy the current viewport before sampling it in a subsequent material pass.
+    unsafe fn capture_scene(&mut self, texture: glow::Texture, width: i32, height: i32) {
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            if self.scene_color_size != (width, height) {
+                self.gl
+                    .copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8, 0, 0, width, height, 0);
+                self.scene_color_size = (width, height);
+            } else {
+                self.gl
+                    .copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+            }
+        }
+    }
+
     unsafe fn draw_label(&self, view_proj: &[f32; 16]) {
         let model = self.current_bottle_transform.to_array();
         unsafe {
@@ -1309,8 +1341,10 @@ impl Renderer {
             self.gl
                 .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
             self.gl.uniform_1_i32(
-                self.uniforms.bench.as_ref(),
+                self.uniforms.surface.as_ref(),
                 match object.transform {
+                    _ if object.layer == Layer::Room => 3,
+                    ObjectTransform::Bottle if self.scene_color_texture.is_some() => 4,
                     ObjectTransform::Bench => 1,
                     ObjectTransform::Cabinet => 2,
                     _ => 0,

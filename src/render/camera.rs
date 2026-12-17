@@ -14,8 +14,9 @@ const MIN_DISTANCE_MM: f32 = 180.0;
 const MAX_DISTANCE_MM: f32 = 2550.0;
 const ORBIT_SENSITIVITY: f32 = 0.007;
 const ZOOM_SENSITIVITY: f32 = 0.12;
-const NEAR_PLANE_MM: f32 = 1.0;
-const FAR_PLANE_MM: f32 = 4600.0;
+// Keep sub-millimetre depth precision at the shelves, below the 5 mm camera clearance.
+const NEAR_PLANE_MM: f32 = 4.0;
+const FAR_PLANE_MM: f32 = 8500.0;
 const INITIAL_YAW_RAD: f32 = 0.13;
 const INITIAL_PITCH_RAD: f32 = 0.27;
 const MIN_FRAMING_ASPECT: f32 = 4.0 / 3.0;
