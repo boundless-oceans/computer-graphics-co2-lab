@@ -14,4 +14,4 @@ cargo run --locked --no-default-features
 
 点击场景左上角的「光照设置」展开或收起面板，拖动滑杆可设置主光方位（0°–360°）和强度（25%–175%）。用方向键左右旋转主光源，上下调整亮度，按 `L` 恢复默认灯光。调光不会改变实验进度。
 
-[交互验收与测试](docs/interaction-mvp.md)
+[参数与操作手册](docs/parameters.md) · [交互验收与测试](docs/interaction-mvp.md)
